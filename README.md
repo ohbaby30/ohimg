@@ -1,92 +1,146 @@
+<div align="center">
+
+<img src="web/public/favicon.svg" width="88" alt="Ohimg">
+
 # Ohimg
 
-自托管的邀请制图床：图片和视频保存在服务器本地，外链公开，图库须登录。支持批量、拖拽、粘贴上传图片，以及管理员通过 Telegram Bot 保存图片和 MP4 视频、获取外链。
+**图片有处安放，分享自然简单。**
 
-## 技术栈
+轻量、自托管的邀请制图床。图库私有，外链公开，数据留在自己的服务器。
 
-Vue 3 · TypeScript · Fastify · SQLite · Node.js 24 · Docker Compose。
+[![Release](https://img.shields.io/github/v/release/ohbaby30/ohimg?style=flat-square&color=171717)](https://github.com/ohbaby30/ohimg/releases) [![Docker Pulls](https://img.shields.io/docker/pulls/ohbaby/ohimg?style=flat-square&color=171717)](https://hub.docker.com/r/ohbaby/ohimg) ![Platform](https://img.shields.io/badge/platform-amd64%20%7C%20arm64-171717?style=flat-square) [![License](https://img.shields.io/github/license/ohbaby30/ohimg?style=flat-square&color=171717)](LICENSE)
 
-## 源码安装
+[快速开始](#快速开始) · [配置](#配置) · [Telegram 上传](#telegram-上传) · [运维](#运维) · [从源码构建](#从源码构建)
 
-服务器需安装 Git、Docker 和 Docker Compose。下载源码：
+<img src=".github/assets/preview.png" alt="Ohimg 图库的桌面与手机界面">
+
+</div>
+
+## 功能
+
+- **上传**：拖拽、粘贴或批量选择图片，按原文件保存，不压缩、不加水印。
+- **分享**：一键复制直链、Markdown、HTML 和 BBCode。
+- **管理**：按文件名搜索、预览和删除；普通用户只能看到自己的图片，管理员可管理全站。
+- **邀请制**：不开放注册，管理员通过邮件邀请用户，可随时停用账号。
+- **Telegram Bot**：把图片或 MP4 发给 Bot，直接收到外链。
+- **轻量部署**：单容器加 SQLite，无需外部数据库；整个目录复制即可备份和迁移。
+
+| 上传 | Telegram Bot |
+| :---: | :---: |
+| <img src=".github/assets/upload.png" alt="上传页面"> | <img src=".github/assets/telegram.png" alt="Telegram Bot 设置页面"> |
+
+## 快速开始
+
+需要一台装有 Docker 和 Docker Compose 的 Linux 服务器，以及一个已配置 HTTPS 反向代理的域名。以下命令只用于首次安装。
+
+**1. 下载配置并生成密钥**
 
 ```sh
-git clone https://github.com/ohbaby30/ohimg.git Ohimg
-cd Ohimg
-cp .env.example .env
+mkdir ohimg && cd ohimg && \
+curl -fsSLO https://raw.githubusercontent.com/ohbaby30/ohimg/main/compose.hub.yml && \
+curl -fsSL https://raw.githubusercontent.com/ohbaby30/ohimg/main/.env.hub.example -o .env && \
+sed -i "s/^APP_SECRET=$/APP_SECRET=$(openssl rand -hex 32)/" .env && \
 chmod 600 .env
-openssl rand -hex 32
 ```
 
-编辑 `.env`，至少填写 `APP_URL` 和 `APP_SECRET`：
+**2. 编辑 `.env`**
 
-| 变量 | 示例默认值 | 说明 |
+将 `APP_URL` 改为自己的域名，并按[反向代理](#反向代理)设置 `BIND_IP` 和 `TRUST_PROXY`。
+
+**3. 启动并创建管理员**
+
+```sh
+docker compose up -d
+docker compose exec ohimg node dist/server/cli.js init-admin
+```
+
+`docker compose ps` 显示 `healthy` 后，打开 `APP_URL` 登录。使用 `docker run` 部署见 [Docker Hub 说明](https://hub.docker.com/r/ohbaby/ohimg)。
+
+## 配置
+
+| 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `APP_URL` | 须修改 | 浏览器实际访问的完整地址，不带路径，例如 `https://img.example.com` |
-| `APP_SECRET` | 空，必填 | 填刚生成的随机值，部署后保持不变 |
-| `BIND_IP` | `127.0.0.1` | 监听地址，默认仅本机可访问。直接用 `http://服务器IP:18080` 访问时改为 `0.0.0.0`，并用防火墙限制来源 |
-| `HOST_PORT` | `18080` | 服务器端口 |
-| `TRUST_PROXY` | 空 | 经反向代理访问时，填容器看到的反代 IP 或网段；留空时所有访客共用同一限流额度。不要填写任意来源 |
-| `COMPOSE_PROJECT_NAME` | `ohimg` | 已有部署保持原值 |
+| `APP_URL` | 必填 | 浏览器访问的完整地址，不带路径。网页上传需要 HTTPS |
+| `APP_SECRET` | 必填 | 用于加密 SMTP 和 Telegram 配置，部署后不要更改 |
+| `BIND_IP` | `127.0.0.1` | 宿主机监听地址 |
+| `HOST_PORT` | `18080` | 宿主机端口 |
+| `TRUST_PROXY` | 空 | 可信反代的 IP 或网段，多个用逗号分隔。留空时，经反代的访客共用同一限流额度 |
+| `COMPOSE_PROJECT_NAME` | `ohimg` | Compose 项目名，部署后不要更改 |
+| `OHIMG_IMAGE` | `ohbaby/ohimg:stable` | 镜像标签，仅用于镜像部署 |
 
-然后从源码构建并启动：
+修改后执行 `docker compose up -d` 生效。SMTP 和 Telegram 在网页后台设置。
+
+### 反向代理
+
+| 反代位置 | `BIND_IP` | `TRUST_PROXY` |
+| --- | --- | --- |
+| 与图床同一台服务器 | `127.0.0.1` | 图床所在 Docker 网络的网关 IP |
+| 另一台服务器 | 图床的内网或 VPN IP；只有公网时填 `0.0.0.0` | 反代服务器访问图床时使用的 IP |
+
+同机部署时，启动后用以下命令查看网关 IP（项目名不是 `ohimg` 时相应替换）：
+
+```sh
+docker network inspect ohimg_default --format '{{(index .IPAM.Config 0).Gateway}}'
+```
+
+监听 `0.0.0.0` 时，须在云防火墙中只允许反代服务器访问该端口。反代的请求体上限建议设为 25 MiB。
+
+## Telegram 上传
+
+1. 在 BotFather 创建 Bot，将 Token 填入后台的 Telegram Bot 页面，开启接收并保存。
+2. 私聊 Bot 发送 `/id`，将返回的数字填入管理员 Telegram ID。
+3. 发送图片或 MP4，Bot 保存后回复外链。需要保留原图时，以“文件”方式发送。
+
+只接收指定管理员的文件。同一个 Token 不能同时用于两个实例。
+
+## 使用限制
+
+| 方式 | 格式 | 单文件上限 |
+| --- | --- | --- |
+| 网页 | JPEG、PNG、GIF、WebP | 20 MiB，每次最多 20 张 |
+| Telegram | 以上图片格式和 MP4 | 20 MB（[Bot API 限制](https://core.telegram.org/bots/api#getfile)） |
+
+外链无需登录即可访问，请勿上传敏感内容。删除后源站链接失效，他人已保存的副本无法撤回。
+
+## 运维
+
+```sh
+docker compose up -d                 # 更新镜像并重启
+docker compose logs --tail=100 ohimg # 查看日志
+docker compose stop ohimg            # 停止
+docker compose down                  # 移除容器，保留 data/
+```
+
+### 备份与恢复
+
+1. 执行 `docker compose stop ohimg` 停止写入。
+2. 复制整个安装目录，包括隐藏的 `.env` 和完整的 `data/`，然后执行 `docker compose start ohimg`。
+3. 恢复时，将目录放到新服务器并启动。沿用原 `APP_SECRET`，不要重新初始化管理员。
+
+备份包含账号数据和密钥，请妥善保管。迁移时先停止旧实例，避免两个 Bot 同时接收。
+
+## 从源码构建
+
+```sh
+git clone https://github.com/ohbaby30/ohimg.git && cd ohimg && \
+cp .env.example .env && \
+sed -i "s/^APP_SECRET=$/APP_SECRET=$(openssl rand -hex 32)/" .env && \
+chmod 600 .env
+```
+
+编辑 `.env` 后构建并启动：
 
 ```sh
 docker compose up -d --build
 docker compose exec ohimg node dist/server/cli.js init-admin
 ```
 
-按提示设置管理员邮箱和密码。已有部署或从备份恢复后不要再次初始化。
+更新时先备份，再执行 `git pull` 和 `docker compose up -d --build`。
 
-数据库保存在安装目录的 `data/db/`，图片和视频保存在 `data/images/`。启动时镜像自动准备数据目录，只运行一个图床容器。启动完成后，`docker compose ps` 显示 `Up` 和 `healthy`。安装目录可自行选择，配置使用相对路径。
+## 技术栈
 
-### 源码更新与停止
-
-先按下方整目录备份步骤保存当前站点，再更新源码并重建。保留原 `.env` 和整个 `data/`，不要用新源码覆盖或删除它们：
-
-```sh
-# 更新源码后执行
-docker compose up -d --build --remove-orphans
-docker compose ps
-```
-
-```sh
-docker compose logs --tail=100 ohimg
-docker compose stop ohimg
-docker compose start ohimg
-# 结束容器和默认网络，保留安装目录中的 data/
-docker compose down
-```
-
-保留原 `APP_SECRET`、`COMPOSE_PROJECT_NAME` 和数据目录。更新可能短暂中断服务。
-
-## Docker 镜像部署
-
-也可以通过 Docker 或 Docker Compose 使用预构建镜像，无需下载源码或在服务器编译。镜像支持 `linux/amd64`、`linux/arm64`。
-
-Docker 或 Docker Compose 的镜像部署步骤与配置样本，请查看 [Docker Hub 部署说明](https://hub.docker.com/r/ohbaby/ohimg)。
-
-## 使用
-
-- 网页上传：JPEG、PNG、GIF、WebP，单图最多 20 MiB，每次选择最多 20 张；网页暂不支持视频。图库支持搜索、删除、复制直链及 Markdown、HTML、BBCode。
-- 管理员配置 SMTP 后邀请用户，不开放注册。普通用户仅管理自己的图片，管理员可管理全站。
-- Telegram Bot：后台填写 BotFather 的 Token 和管理员数字 ID。ID 未知时先填 Token、开启并保存，私聊 Bot 发送 `/id`，再将返回数字填入后台。仅指定管理员可以上传；保留原图请以文件模式发送。
-- Telegram 支持图片和 MP4，单文件最多 20 MB（20,000,000 字节），这是当前 [Telegram Bot API 下载接口](https://core.telegram.org/bots/api#getfile)的限制。
-- 删除后原外链在源站失效；他人已下载或另行缓存的副本无法撤回。
-
-## 备份与恢复
-
-源码和镜像的 Compose 部署都把数据保存在安装目录里，可以直接复制整个目录备份和恢复。
-
-1. 在安装目录执行 `docker compose stop ohimg`，等待命令成功，停止网页和 Bot 写入。
-2. 用 SSH 工具下载整个安装目录，包括隐藏的 `.env`、Compose 配置及完整 `data/`。复制全部完成前不要启动应用；备份完成后可在原服务器执行 `docker compose start ohimg`。
-3. 恢复时，将整个目录上传到新服务器的任意空目录，进入该目录。保留原 `APP_SECRET`，核对域名、端口和反代入口。
-4. 镜像部署执行 `docker compose up -d`；源码部署执行 `docker compose up -d --build`。沿用备份对应的版本，确认恢复正常后再升级。
-
-使用原账号登录，不重新初始化管理员。数据目录权限由镜像自动准备，无需手动 `chmod 777`。备份含账号数据和密钥，不能公开。只复制源码、只复制 SQLite 主文件或漏掉 `.env` 都不是完整备份；跨服务器切换前保持旧站停止，避免两个 Bot 实例同时接收。
-
-Docker 命令部署同样使用安装目录的 `data/`：备份前执行 `docker stop ohimg`，恢复后按 [Docker Hub](https://hub.docker.com/r/ohbaby/ohimg) 的 Docker 部署命令启动，跳过管理员初始化。备份目录需保留原镜像版本和启动参数。
+Vue 3 · TypeScript · Fastify · SQLite · Node.js 24 · Docker
 
 ## 许可证
 
-本项目以 [MIT 许可证](LICENSE)发布。内置字体 Ohimg Rounded 使用 [SIL Open Font License 1.1](web/public/fonts/OFL.txt)。
+[MIT](LICENSE) © ohbaby30。内置字体 Ohimg Rounded 使用 [SIL Open Font License 1.1](web/public/fonts/OFL.txt)。
