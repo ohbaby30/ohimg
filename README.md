@@ -86,3 +86,7 @@ Docker 或 Docker Compose 的镜像部署步骤与配置样本，请查看 [Dock
 使用原账号登录，不重新初始化管理员。数据目录权限由镜像自动准备，无需手动 `chmod 777`。备份含账号数据和密钥，不能公开。只复制源码、只复制 SQLite 主文件或漏掉 `.env` 都不是完整备份；跨服务器切换前保持旧站停止，避免两个 Bot 实例同时接收。
 
 Docker 命令部署同样使用安装目录的 `data/`：备份前执行 `docker stop ohimg`，恢复后按 [Docker Hub](https://hub.docker.com/r/ohbaby/ohimg) 的 Docker 部署命令启动，跳过管理员初始化。备份目录需保留原镜像版本和启动参数。
+
+## 许可证
+
+本项目以 [MIT 许可证](LICENSE)发布。内置字体 Ohimg Rounded 使用 [SIL Open Font License 1.1](web/public/fonts/OFL.txt)。
