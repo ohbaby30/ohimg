@@ -117,7 +117,18 @@ export async function createApp(o:Options) {
   reply.header('Content-Length',size);return reply.send(createReadStream(path));
  });
  async function cleanup(id:number,key:string){try{await unlink(join(root,key));db.prepare('UPDATE images SET cleanup_error=0 WHERE id=?').run(id);return true;}catch(e){if((e as NodeJS.ErrnoException).code==='ENOENT'){db.prepare('UPDATE images SET cleanup_error=0 WHERE id=?').run(id);return true;}db.prepare('UPDATE images SET cleanup_error=1 WHERE id=?').run(id);app.log.warn({imageId:id},'Image file cleanup failed');return false;}}
- app.delete('/api/images/:id',async(req)=>{const u=user(req),id=Number((req.params as {id:string}).id);const row=db.prepare('SELECT user_id,key FROM images WHERE id=? AND deleted_at IS NULL').get(id) as {user_id:number;key:string}|undefined;if(!row)return bad('图片不存在',404);if(row.user_id!==u.id&&u.role!=='admin')return bad('无权删除该图片',403);db.prepare('UPDATE images SET deleted_at=?,cleanup_error=1 WHERE id=?').run(Date.now(),id);return {ok:true,cleaned:await cleanup(id,row.key)};});
+ // Links stop working for the whole batch first; files are removed afterwards. One image without permission rejects the batch.
+ const markDeleted=db.transaction((u:User,ids:number[])=>{
+  const find=db.prepare('SELECT id,user_id,key FROM images WHERE id=? AND deleted_at IS NULL'),mark=db.prepare('UPDATE images SET deleted_at=?,cleanup_error=1 WHERE id=?');
+  const rows=ids.map(id=>find.get(id) as {id:number;user_id:number;key:string}|undefined).filter(row=>!!row);
+  if(!rows.length)return bad('图片不存在',404);
+  if(u.role!=='admin'&&rows.some(row=>row.user_id!==u.id))return bad('无权删除该图片',403);
+  for(const row of rows)mark.run(Date.now(),row.id);
+  return rows;
+ });
+ async function remove(u:User,ids:number[]){const rows=markDeleted(u,ids);let failed=0;for(const row of rows)if(!await cleanup(row.id,row.key))failed++;return {ok:true,deleted:rows.length,cleaned:!failed};}
+ app.delete('/api/images/:id',async(req)=>remove(user(req),[Number((req.params as {id:string}).id)]));
+ app.post('/api/images/delete',async(req)=>{const u=user(req),ids=body(req).ids;if(!Array.isArray(ids)||!ids.length||ids.length>100||!ids.every(id=>Number.isSafeInteger(id)&&id>0))return bad('请选择 1–100 张图片');return remove(u,[...new Set(ids as number[])]);});
  app.get('/api/admin/cleanup',async(req)=>{user(req,true);return db.prepare('SELECT id,name,deleted_at FROM images WHERE deleted_at IS NOT NULL AND cleanup_error=1').all();});
  app.post('/api/admin/cleanup',async(req)=>{user(req,true);const rows=db.prepare('SELECT id,key FROM images WHERE deleted_at IS NOT NULL AND cleanup_error=1').all() as {id:number;key:string}[];let remaining=0;for(const row of rows)if(!await cleanup(row.id,row.key))remaining++;return {remaining};});
  const web=resolve(fileURLToPath(new URL('../web',import.meta.url)));if(existsSync(join(web,'index.html'))){await app.register(staticFiles,{root:web,prefix:'/',index:false});app.get('/',async(_req,reply)=>reply.sendFile('index.html'));}
