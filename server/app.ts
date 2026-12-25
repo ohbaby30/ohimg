@@ -11,19 +11,22 @@ import { mkdirSync, createReadStream, existsSync } from 'node:fs';
 import { writeFile, unlink, stat } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openStore, changeAdminEmail, cryptoBox, digest, token, email, matches, hashPassword, type User } from './store.js';
+import { openStore, changeAdminEmail, cryptoBox, digest, token, email, matches, hashPassword, InputError, type User } from './store.js';
 export type Options = { dbPath:string; imageDir:string; appURL:string; secret:string; logger?:boolean; maxBytes?:number; trustProxy?:string[]; telegramWorker?:boolean; telegramTransport?:ConstructorParameters<typeof TelegramService>[4]; sendMail?:(settings:SMTP,to:string,subject:string,text:string)=>Promise<void> };
 type SMTP = {host:string;port:number;mode:'starttls'|'tls';username:string;password:string;from:string};
 class Problem extends Error { constructor(public statusCode:number,message:string){super(message);} }
 const bad=(message:string,code=400)=>{throw new Problem(code,message);};
 const body=(r:FastifyRequest)=> (r.body??{}) as Record<string,unknown>;
+const inputProblem=(e:unknown):never=>{if(e instanceof InputError)return bad(e.message);throw e;};
 const authLimit={rateLimit:{max:8,timeWindow:60_000}};
 export async function createApp(o:Options) {
  const publicURL=new URL(o.appURL); if(!['https:','http:'].includes(publicURL.protocol)||publicURL.pathname!=='/'||publicURL.search||publicURL.hash||publicURL.username||publicURL.password) throw new Error('APP_URL 必须是没有路径或认证信息的站点地址');
  const app=Fastify({logger:o.logger??false,disableRequestLogging:true,trustProxy:o.trustProxy??false,bodyLimit:64*1024});
+ // Must precede the routes: awaiting a plugin later freezes the handler each route uses.
+ app.setErrorHandler((error,req,reply)=>{const known=error instanceof Problem||error instanceof InputError,status=(error as {statusCode?:number}).statusCode,code=error instanceof InputError?400:status&&status>=400?status:500;if(code>=500&&!known)app.log.error({code,err:error},'Request failed');const text=known?(error as Error).message:code>=500?'服务器内部错误，请稍后重试':code===429?'操作过于频繁，请稍后重试':code===413?'图片超过大小限制':'请求内容不正确';return reply.code(code).send({error:text,message:text});});
  const db=openStore(o.dbPath), box=cryptoBox(o.secret), root=resolve(o.imageDir), maxBytes=o.maxBytes??20*1024*1024;
  mkdirSync(root,{recursive:true});
- const telegram=new TelegramService(db,root,publicURL.origin,o.secret,o.telegramTransport);
+ const telegram=new TelegramService(db,root,publicURL.origin,o.secret,o.telegramTransport,(updateId,message)=>app.log.warn({updateId},message));
  await app.register(cookie); await app.register(limiter,{max:240,timeWindow:60_000}); await app.register(multipart,{limits:{fileSize:maxBytes,files:1,fields:0,parts:1}});
  app.addHook('onRequest',async(req,reply)=>{
   reply.header('X-Content-Type-Options','nosniff').header('Referrer-Policy','no-referrer').header('X-Frame-Options','DENY');
@@ -64,7 +67,7 @@ export async function createApp(o:Options) {
  app.post('/api/password', {config:authLimit},async(req,reply)=>{const u=user(req),b=body(req);if(!await matches(b.currentPassword,u.password))return bad('原密码不正确');const h=await hashPassword(b.password);db.transaction(()=>{db.prepare('UPDATE users SET password=? WHERE id=?').run(h,u.id);db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);})();reply.clearCookie('session',{path:'/'});return {ok:true};});
  app.post('/api/admin/email',{config:authLimit},async(req,reply)=>{
   const u=user(req,true),b=body(req);if(!await matches(b.currentPassword,u.password))return bad('当前密码不正确');
-  let newEmail:string;try{newEmail=changeAdminEmail(db,u.email,b.email,u.password);}catch(e){return bad((e as Error).message);}
+  let newEmail:string;try{newEmail=changeAdminEmail(db,u.email,b.email,u.password);}catch(e){return inputProblem(e);}
   reply.clearCookie('session',{path:'/'});return {ok:true,email:newEmail};
  });
  app.post('/api/forgot',{config:{rateLimit:{max:3,timeWindow:60_000}}},async(req)=>{const e=email(body(req).email),u=db.prepare('SELECT * FROM users WHERE email=? AND active=1').get(e) as User|undefined;
@@ -87,7 +90,7 @@ export async function createApp(o:Options) {
  app.put('/api/admin/smtp',async(req)=>{user(req,true);const b=body(req);if(typeof b.host!=='string'||!b.host.trim()||/[\s/:]/.test(b.host)||b.host.length>253||!['tls','starttls'].includes(String(b.mode)))return bad('SMTP 主机或 TLS 模式不正确');const port=Number(b.port);if(!Number.isInteger(port)||port<1||port>65535)return bad('SMTP 端口不正确');const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;const prev=row?box.open(row.value) as SMTP:undefined;const cfg:SMTP={host:b.host.trim(),port,mode:b.mode as SMTP['mode'],from:email(b.from),username:String(b.username??'').slice(0,254),password:typeof b.password==='string'&&b.password?b.password:prev?.password??''};if(cfg.password.length>4096)return bad('SMTP 密码过长');db.prepare("INSERT INTO settings VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(box.seal(cfg));return {ok:true};});
  app.post('/api/admin/smtp/test',async(req)=>{const u=user(req,true);try{await mail(u.email,'Ohimg · 邮件配置测试','这是一封由你在管理员后台主动发送的测试邮件。');}catch{return bad('SMTP 测试失败，请检查配置、网络和发信权限',502);}return {message:'SMTP 已接受测试邮件，请检查管理员邮箱'};});
  app.get('/api/admin/telegram',async(req)=>{user(req,true);return telegram.publicConfig();});
- app.put('/api/admin/telegram',async(req)=>{const u=user(req,true);try{telegram.configure(body(req),u.id);}catch(e){return bad((e as Error).message);}return {ok:true};});
+ app.put('/api/admin/telegram',async(req)=>{const u=user(req,true);try{telegram.configure(body(req),u.id);}catch(e){return inputProblem(e);}return {ok:true};});
  function links(key:string) {const url=`${publicURL.origin}/i/${key}`;return key.endsWith('.mp4')?{url,markdown:`[视频](${url})`,html:`<video src="${url}" controls></video>`,bbcode:`[url]${url}[/url]`}:{url,markdown:`![图片](${url})`,html:`<img src="${url}" alt="图片">`,bbcode:`[img]${url}[/img]`};}
  app.get('/api/images',async(req)=>{const u=user(req),q=req.query as {page?:string;search?:string;all?:string};const all=q.all==='1';if(all&&u.role!=='admin')return bad('需要管理员权限',403);const page=Math.max(1,Math.min(100000,Number(q.page)||1));if(!Number.isInteger(page))return bad('页码不正确');const search=String(q.search??'').slice(0,200);const clause=`deleted_at IS NULL ${all?'':'AND user_id=@uid'} AND name LIKE @search ESCAPE '\\'`;const params={uid:u.id,search:`%${search.replace(/[\\%_]/g,'\\$&')}%`};const count=db.prepare(`SELECT count(*) total FROM images WHERE ${clause}`).get(params) as {total:number};const items=db.prepare(`SELECT images.id,key,name,mime,size,images.created_at,users.email owner FROM images JOIN users ON users.id=images.user_id WHERE ${clause} ORDER BY images.id DESC LIMIT 30 OFFSET @offset`).all({...params,offset:(page-1)*30}) as any[];return {total:count.total,page,items:items.map(i=>({...i,links:links(i.key)}))};});
  app.post('/api/images',async(req)=>{const u=user(req);const f=await req.file();if(!f)return bad('请选择图片');let buffer:Buffer;try{buffer=await f.toBuffer();}catch{return bad('图片超过大小限制',413);}if(f.file.truncated)return bad('图片超过大小限制',413);
@@ -96,7 +99,8 @@ export async function createApp(o:Options) {
   try{await writeFile(path,buffer,{flag:'wx',mode:0o640});const id=db.prepare('INSERT INTO images(user_id,key,name,mime,size,created_at) VALUES(?,?,?,?,?,?)').run(u.id,key,name,detected.mime,buffer.length,Date.now()).lastInsertRowid;return {id:Number(id),name,key,size:buffer.length,links:links(key)};}
   catch{try{await unlink(path);}catch{}return bad('图片保存失败，请检查服务器空间及目录权限',507);}
  });
- app.get('/i/:key',async(req,reply)=>{
+ // Public media has its own allowance so hotlinks do not consume the site-wide limit.
+ app.get('/i/:key',{config:{rateLimit:{max:3000,timeWindow:60_000}}},async(req,reply)=>{
   const missing=()=>reply.code(404).header('Cache-Control','no-store').type('text/html; charset=utf-8').send(missingFilePage);
   const key=(req.params as {key:string}).key;if(!/^[a-f0-9]{64}\.(jpg|png|gif|webp|mp4)$/.test(key))return missing();
   const row=db.prepare('SELECT mime FROM images WHERE key=? AND deleted_at IS NULL').get(key) as {mime:string}|undefined;if(!row)return missing();
@@ -117,6 +121,5 @@ export async function createApp(o:Options) {
  app.post('/api/admin/cleanup',async(req)=>{user(req,true);const rows=db.prepare('SELECT id,key FROM images WHERE deleted_at IS NOT NULL AND cleanup_error=1').all() as {id:number;key:string}[];let remaining=0;for(const row of rows)if(!await cleanup(row.id,row.key))remaining++;return {remaining};});
  const web=resolve(fileURLToPath(new URL('../web',import.meta.url)));if(existsSync(join(web,'index.html'))){await app.register(staticFiles,{root:web,prefix:'/',index:false});app.get('/',async(_req,reply)=>reply.sendFile('index.html'));}
  app.setNotFoundHandler((req,reply)=>{if(req.url.startsWith('/i/')&&['GET','HEAD'].includes(req.method))return reply.code(404).header('Cache-Control','no-store').type('text/html; charset=utf-8').send(missingFilePage);if(req.url.startsWith('/api/')||req.url.startsWith('/i/')||req.url.startsWith('/assets/')||req.method!=='GET')return reply.code(404).send({error:'页面或接口不存在'});if(existsSync(join(web,'index.html')))return reply.sendFile('index.html');return reply.code(404).send({error:'前端尚未构建'});});
- app.setErrorHandler((error,req,reply)=>{const code=error instanceof Problem?error.statusCode:(error as {statusCode?:number}).statusCode??400;if(code>=500&&! (error instanceof Problem))app.log.error({code},'Request failed');return reply.code(code).send({error:error instanceof Problem?error.message:code===429?'操作过于频繁，请稍后重试':code===413?'图片超过大小限制':'请求内容不正确'});});
  const dummyHash=await hashPassword(token());app.addHook('onClose',async()=>{telegram.close();db.close();});await app.ready();if(o.telegramWorker)telegram.start();return {app,db,telegram};
 }

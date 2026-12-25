@@ -5,6 +5,8 @@ import { createHash, randomBytes, scrypt, timingSafeEqual, createCipheriv, creat
 import { promisify } from 'node:util';
 const derive = promisify(scrypt);
 export type User = { id:number; email:string; role:'admin'|'member'; active:number; password:string };
+// Messages of this error are safe to show to the client.
+export class InputError extends Error {}
 export const digest = (s:string) => createHash('sha256').update(s).digest('hex');
 export const token = () => randomBytes(32).toString('hex');
 export function compatibleDatabasePath(path:string) {
@@ -14,8 +16,8 @@ export function compatibleDatabasePath(path:string) {
  if(files.length>1)throw new Error('发现多个旧数据库，请通过 DB_PATH 明确指定，拒绝创建空数据库');
  return files.length===1?join(dir,files[0].name):path;
 }
-export function email(value:unknown) { if(typeof value!=='string') throw new Error('邮箱格式不正确'); const e=value.trim().toLowerCase(); if(e.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new Error('邮箱格式不正确'); return e; }
-export async function hashPassword(p:unknown) { if(typeof p!=='string'||p.length<12||p.length>128) throw new Error('密码须为 12–128 个字符'); const salt=token(); return `${salt}:${(await derive(p,salt,64) as Buffer).toString('hex')}`; }
+export function email(value:unknown) { if(typeof value!=='string') throw new InputError('邮箱格式不正确'); const e=value.trim().toLowerCase(); if(e.length>254 || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) throw new InputError('邮箱格式不正确'); return e; }
+export async function hashPassword(p:unknown) { if(typeof p!=='string'||p.length<12||p.length>128) throw new InputError('密码须为 12–128 个字符'); const salt=token(); return `${salt}:${(await derive(p,salt,64) as Buffer).toString('hex')}`; }
 export async function matches(p:unknown,h:string) { if(typeof p!=='string'||p.length>128) return false; const [salt,key]=h.split(':'); if(!salt||!key) return false; const b=await derive(p,salt,64) as Buffer; const k=Buffer.from(key,'hex'); return k.length===b.length&&timingSafeEqual(k,b); }
 export function openStore(path:string) {
  path=compatibleDatabasePath(path);
@@ -36,12 +38,12 @@ export function cryptoBox(secret:string) {
 
 export function changeAdminEmail(db:Database.Database,oldValue:unknown,newValue:unknown,expectedPassword?:string) {
  const oldEmail=email(oldValue),newEmail=email(newValue);
- if(oldEmail===newEmail)throw new Error('新邮箱与当前邮箱相同');
+ if(oldEmail===newEmail)throw new InputError('新邮箱与当前邮箱相同');
  return db.transaction(()=>{
   const u=db.prepare("SELECT * FROM users WHERE email=? AND role='admin' AND active=1").get(oldEmail) as User|undefined;
-  if(!u)throw new Error('管理员账号不存在或已停用');
-  if(expectedPassword!==undefined&&u.password!==expectedPassword)throw new Error('账号状态已变化，请重新登录');
-  if(db.prepare('SELECT id FROM users WHERE email=?').get(newEmail))throw new Error('新邮箱已被占用');
+  if(!u)throw new InputError('管理员账号不存在或已停用');
+  if(expectedPassword!==undefined&&u.password!==expectedPassword)throw new InputError('账号状态已变化，请重新登录');
+  if(db.prepare('SELECT id FROM users WHERE email=?').get(newEmail))throw new InputError('新邮箱已被占用');
   db.prepare('UPDATE users SET email=? WHERE id=?').run(newEmail,u.id);
   db.prepare('DELETE FROM sessions WHERE user_id=?').run(u.id);
   db.prepare('DELETE FROM resets WHERE user_id=?').run(u.id);

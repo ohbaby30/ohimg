@@ -22,6 +22,8 @@ COMPOSE_PROJECT_NAME=ohimg
 
 `https://img.example.com` 是示例，须换成自己的 HTTPS 域名。仅通过 IP 和端口访问时，填 `http://服务器IP:18080`。`APP_URL` 用于外链和请求来源校验，不配置域名、证书或端口监听。
 
+经反向代理访问时，另加一行 `TRUST_PROXY=`，填写容器看到的反代 IP 或网段；不设置时所有访客共用同一限流额度。不要填写任意来源。
+
 ```sh
 chmod 600 .env
 ```

@@ -25,6 +25,8 @@ docker compose up -d --build
 docker compose exec ohimg node dist/server/cli.js init-admin
 ```
 
+经反向代理访问时，在 `.env` 的 `TRUST_PROXY` 填写容器看到的反代 IP 或网段；留空时所有访客共用同一限流额度。不要填写任意来源。
+
 按提示设置管理员邮箱和密码。已有部署或从备份恢复后不要再次初始化。
 
 数据库保存在安装目录的 `data/db/`，图片和视频保存在 `data/images/`。启动时镜像自动准备数据目录，只运行一个图床容器。启动完成后，`docker compose ps` 显示 `Up` 和 `healthy`。安装目录可自行选择，配置使用相对路径。

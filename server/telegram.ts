@@ -2,8 +2,9 @@ import type Database from 'better-sqlite3';
 import {writeFile,unlink} from 'node:fs/promises';
 import {join,basename} from 'node:path';
 import {fileTypeFromBuffer} from 'file-type';
-import {cryptoBox,digest,token} from './store.js';
+import {cryptoBox,digest,token,InputError} from './store.js';
 export const TELEGRAM_MAX_BYTES=20_000_000;
+const UPDATE_ATTEMPTS=3;
 export type TelegramConfig={enabled:boolean;token:string;adminTelegramId:string;ownerId:number};
 type Transport={call:(token:string,method:string,data:Record<string,unknown>,signal?:AbortSignal)=>Promise<any>;download:(token:string,path:string,signal?:AbortSignal)=>Promise<Buffer>};
 async function limitedBody(response:Response){
@@ -18,9 +19,9 @@ const transport:Transport={
  async download(t,path,signal){if(!/^[a-zA-Z0-9_\-/\.]+$/.test(path)||path.includes('..')||path.startsWith('/'))throw new Error('Telegram 文件路径无效');try{return await limitedBody(await fetch(`https://api.telegram.org/file/bot${t}/${path}`,{signal:signal??AbortSignal.timeout(35000)}));}catch{throw new Error('Telegram 文件下载失败或超过 20 MB，请检查网络及文件大小');}}
 };
 export class TelegramService{
- private box;private timer?:ReturnType<typeof setTimeout>;private controller?:AbortController;private closed=false;private revision=0;private worker=false;
+ private box;private timer?:ReturnType<typeof setTimeout>;private controller?:AbortController;private closed=false;private revision=0;private worker=false;private failed={id:-1,count:0};
  status='未启用';lastProcessedAt:number|null=null;
- constructor(private db:Database.Database,private root:string,private origin:string,secret:string,private io:Transport=transport){
+ constructor(private db:Database.Database,private root:string,private origin:string,secret:string,private io:Transport=transport,private warn:(updateId:number,message:string)=>void=()=>{}){
   this.box=cryptoBox(secret);
   db.exec('CREATE TABLE IF NOT EXISTS telegram_receipts(bot TEXT NOT NULL,update_id INTEGER NOT NULL,image_id INTEGER NOT NULL REFERENCES images(id),PRIMARY KEY(bot,update_id));');
  }
@@ -28,9 +29,9 @@ export class TelegramService{
  publicConfig(){const c=this.config();return {enabled:c?.enabled??false,hasAdminTelegramId:!!c?.adminTelegramId,hasToken:!!c?.token,status:this.status,lastProcessedAt:this.lastProcessedAt};}
  configure(input:Record<string,unknown>,ownerId:number){
   const prev=this.config(),t=typeof input.token==='string'&&input.token.trim()?input.token.trim():prev?.token??'',id=String(input.adminTelegramId??'').trim()||prev?.adminTelegramId||'';
-  if(typeof input.enabled!=='boolean')throw new Error('启用状态不正确');
-  if(input.enabled&&(!/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(t)||(id!==''&&(!/^\d{1,16}$/.test(id)||!Number.isSafeInteger(Number(id))||Number(id)<1))))throw new Error('请输入有效 Bot Token 和管理员 Telegram 数字 ID');
-  if(t.length>256||id.length>16)throw new Error('Telegram 配置过长');
+  if(typeof input.enabled!=='boolean')throw new InputError('启用状态不正确');
+  if(input.enabled&&(!/^\d{5,}:[A-Za-z0-9_-]{20,}$/.test(t)||(id!==''&&(!/^\d{1,16}$/.test(id)||!Number.isSafeInteger(Number(id))||Number(id)<1))))throw new InputError('请输入有效 Bot Token 和管理员 Telegram 数字 ID');
+  if(t.length>256||id.length>16)throw new InputError('Telegram 配置过长');
   const c={enabled:input.enabled,token:t,adminTelegramId:id,ownerId};
   this.db.prepare("INSERT INTO settings VALUES('telegram',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(this.box.seal(c));
   this.revision++;this.controller?.abort();this.status=c.enabled?'等待连接':'未启用';
@@ -39,7 +40,8 @@ export class TelegramService{
  async handle(update:any,c:TelegramConfig,signal?:AbortSignal){
   const revision=this.revision,m=update.message;
   if(!Number.isSafeInteger(update.update_id)||!m||m.chat?.type!=='private'||m.from?.is_bot||String(m.chat?.id)!==String(m.from?.id)||!this.active(c,revision))return;
-  if(m.text==='/id'){await this.io.call(c.token,'sendMessage',{chat_id:m.chat.id,text:`你的 Telegram ID：${m.from.id}`},signal);return;}
+  // Anyone may send /id, so an undeliverable reply must never hold up the queue.
+  if(m.text==='/id'){try{await this.io.call(c.token,'sendMessage',{chat_id:m.chat.id,text:`你的 Telegram ID：${m.from.id}`},signal);}catch{this.warn(update.update_id,'Telegram /id reply failed, skipped');}return;}
   if(!c.adminTelegramId||String(m.from?.id)!==c.adminTelegramId)return;
   const reply=async(text:string)=>{if(this.active(c,revision))await this.io.call(c.token,'sendMessage',{chat_id:m.chat.id,text,link_preview_options:{is_disabled:true}},signal);};
   const photos=Array.isArray(m.photo)?m.photo:[];
@@ -66,16 +68,28 @@ export class TelegramService{
   }catch{try{await unlink(path);}catch{}await reply('保存失败：请检查 VPS 磁盘空间和权限后重新发送。');return;}
   this.lastProcessedAt=Date.now();await reply(`${this.origin}/i/${key}`);
  }
+ // Returns true when the update is finished with, either handled or given up on.
+ private async process(update:any,c:TelegramConfig,revision:number,signal:AbortSignal){
+  try{await this.handle(update,c,signal);return true;}
+  catch(e){
+   if(!this.active(c,revision))return false;
+   this.failed={id:update.update_id,count:this.failed.id===update.update_id?this.failed.count+1:1};
+   if(this.failed.count<UPDATE_ATTEMPTS)throw e;
+   this.warn(update.update_id,'Telegram update failed repeatedly, skipped');
+   try{await this.io.call(c.token,'sendMessage',{chat_id:update.message.chat.id,text:'这条消息多次处理失败，已跳过。请先在图库中确认文件是否已保存，未保存时重新发送。'},AbortSignal.timeout(10000));}catch{}
+   return this.active(c,revision);
+  }
+ }
  start(){if(this.worker)return;this.worker=true;void this.tick();}
  private async tick(){
-  if(this.closed)return;let delay=1000;const revision=this.revision;this.controller=new AbortController();const timeout=setTimeout(()=>this.controller?.abort(),35000);
+  if(this.closed)return;let delay=1000;const revision=this.revision;this.controller=new AbortController();const controller=this.controller,limit=()=>setTimeout(()=>controller.abort(),35000);let timeout=limit();
   try{
    const c=this.config();if(c?.enabled&&this.active(c,revision)){
     const hook=await this.io.call(c.token,'getWebhookInfo',{},this.controller.signal);if(hook.url)throw new Error('Bot 已设置 Webhook，请先停用原程序并移除其 Webhook');
     const key='telegram_offset_'+digest(c.token),row=this.db.prepare('SELECT value FROM settings WHERE key=?').get(key) as {value:string}|undefined;
     const updates=await this.io.call(c.token,'getUpdates',{offset:Number(row?.value??0),timeout:20,limit:20,allowed_updates:['message']},this.controller.signal);
     this.status=c.adminTelegramId?'已连接':'已连接，未设置管理员 ID，仅响应 /id';
-    for(const u of updates){if(!this.active(c,revision))break;await this.handle(u,c,this.controller.signal);if(this.active(c,revision))this.db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,String(u.update_id+1));}
+    for(const u of updates){if(!this.active(c,revision))break;clearTimeout(timeout);timeout=limit();if(await this.process(u,c,revision,controller.signal)&&this.active(c,revision))this.db.prepare('INSERT INTO settings VALUES(?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value').run(key,String(u.update_id+1));if(controller.signal.aborted)break;}
    }else this.status='未启用';
   }catch(e){if(!this.closed&&revision===this.revision){this.status=(e as Error).message;delay=5000;}}
   finally{clearTimeout(timeout);if(!this.closed)this.timer=setTimeout(()=>void this.tick(),delay);}
