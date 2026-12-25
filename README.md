@@ -60,7 +60,7 @@ docker compose exec ohimg node dist/server/cli.js init-admin
 
 | 变量 | 默认值 | 说明 |
 | --- | --- | --- |
-| `APP_URL` | 必填 | 浏览器访问的完整地址，不带路径。网页上传需要 HTTPS |
+| `APP_URL` | 必填 | 浏览器访问的完整地址，不带路径，建议使用 HTTPS |
 | `APP_SECRET` | 必填 | 用于加密 SMTP 和 Telegram 配置，部署后不要更改 |
 | `BIND_IP` | `127.0.0.1` | 宿主机监听地址 |
 | `HOST_PORT` | `18080` | 宿主机端口 |
