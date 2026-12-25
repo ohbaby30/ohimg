@@ -111,6 +111,8 @@ docker compose stop ohimg            # 停止
 docker compose down                  # 移除容器，保留 data/
 ```
 
+管理员登录后，可在页脚查看当前版本。
+
 ### 备份与恢复
 
 1. 执行 `docker compose stop ohimg` 停止写入。

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
-type User={id:number;email:string;role:'admin'|'member'};
+type User={id:number;email:string;role:'admin'|'member';version?:string};
 type Links={url:string;markdown:string;html:string;bbcode:string};
 type Photo={id:number;name:string;size:number;key:string;mime:string;owner:string;created_at:number;links:Links};
 type Upload={id:string;file:File;preview:string;status:'waiting'|'uploading'|'done'|'failed';progress:number;error:string;links?:Links};
@@ -138,7 +138,7 @@ onUnmounted(()=>{document.removeEventListener('paste',paste);document.removeEven
      <div class="form-buttons"><button class="primary" :disabled="busy">保存 Telegram 配置</button><button type="button" :disabled="busy" @click="refresh">刷新状态</button></div>
     </form>
    </section>
-   <footer>Ohimg <span>少一点复杂，多一点分享。</span></footer></main>
+   <footer><div>Ohimg <a v-if="me.version" class="version" :href="`https://github.com/ohbaby30/ohimg/releases/tag/v${me.version}`" target="_blank" rel="noreferrer" title="查看更新说明">v{{ me.version }}</a></div><span>少一点复杂，多一点分享。</span></footer></main>
   </div>
  </div>
  <div v-if="deletion||revoke||toggleUser" class="modal-backdrop" @click.self="!busy&&(deletion=null,revoke=null,toggleUser=null)"><section class="modal" role="dialog" aria-modal="true" aria-labelledby="dialog-title"><h2 id="dialog-title">{{ deletion?'删除这张图片？':revoke?'撤销这份邀请？':toggleUser?.active?'停用这个账号？':'启用这个账号？' }}</h2><p>{{ deletion?`「${deletion.name}」删除后外链将立即失效，无法在界面中恢复。`:revoke?`发给 ${revoke.email} 的链接将立即失效。`:toggleUser?.active?'该用户会退出所有登录会话，已有图片外链保持可用。':'该用户将可以重新登录。' }}</p><div class="form-buttons"><button :disabled="busy" @click="deletion=null;revoke=null;toggleUser=null">取消</button><button class="primary" :disabled="busy" @click="deletion?deletePhoto():revoke?revokeInvite():toggle()">{{ busy?'正在处理…':'确认' }}</button></div></section></div>

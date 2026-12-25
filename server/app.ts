@@ -12,7 +12,7 @@ import { writeFile, unlink, stat } from 'node:fs/promises';
 import { resolve, join, basename } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { openStore, changeAdminEmail, cryptoBox, digest, token, email, matches, hashPassword, InputError, type User } from './store.js';
-export type Options = { dbPath:string; imageDir:string; appURL:string; secret:string; logger?:boolean; maxBytes?:number; trustProxy?:string[]; telegramWorker?:boolean; telegramTransport?:ConstructorParameters<typeof TelegramService>[4]; sendMail?:(settings:SMTP,to:string,subject:string,text:string)=>Promise<void> };
+export type Options = { dbPath:string; imageDir:string; appURL:string; secret:string; logger?:boolean; version?:string; maxBytes?:number; trustProxy?:string[]; telegramWorker?:boolean; telegramTransport?:ConstructorParameters<typeof TelegramService>[4]; sendMail?:(settings:SMTP,to:string,subject:string,text:string)=>Promise<void> };
 type SMTP = {host:string;port:number;mode:'starttls'|'tls';username:string;password:string;from:string};
 class Problem extends Error { constructor(public statusCode:number,message:string){super(message);} }
 const bad=(message:string,code=400)=>{throw new Problem(code,message);};
@@ -41,7 +41,8 @@ export async function createApp(o:Options) {
   const u=db.prepare('SELECT u.* FROM users u JOIN sessions s ON s.user_id=u.id WHERE s.hash=? AND s.expires_at>? AND u.active=1').get(digest(session),Date.now()) as User|undefined;
   if(!u) return bad('登录已失效，请重新登录',401); if(admin&&u.role!=='admin') return bad('需要管理员权限',403); return u;
  }
- function publicUser(u:User){return {id:u.id,email:u.email,role:u.role};}
+ // The version is only sent to administrators, so visitors cannot match it against known issues.
+ function publicUser(u:User){return {id:u.id,email:u.email,role:u.role,...(u.role==='admin'&&o.version?{version:o.version}:{})};}
  function smtp():SMTP {const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;if(!row) return bad('管理员尚未配置邮件服务',503);try{return box.open(row.value);}catch{return bad('邮件配置无法解密，请检查 APP_SECRET',503);}}
  async function mail(to:string,subject:string,text:string) {
   const cfg=smtp(); if(o.sendMail) return o.sendMail(cfg,to,subject,text);
