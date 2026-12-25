@@ -18,14 +18,23 @@ chmod 600 .env
 openssl rand -hex 32
 ```
 
-编辑 `.env`：`APP_URL` 填浏览器实际访问地址，例如 `https://img.example.com` 或 `http://服务器IP:18080`；`APP_SECRET` 填刚生成的随机值。然后从源码构建并启动：
+编辑 `.env`，至少填写 `APP_URL` 和 `APP_SECRET`：
+
+| 变量 | 示例默认值 | 说明 |
+| --- | --- | --- |
+| `APP_URL` | 须修改 | 浏览器实际访问的完整地址，不带路径，例如 `https://img.example.com` |
+| `APP_SECRET` | 空，必填 | 填刚生成的随机值，部署后保持不变 |
+| `BIND_IP` | `127.0.0.1` | 监听地址，默认仅本机可访问。直接用 `http://服务器IP:18080` 访问时改为 `0.0.0.0`，并用防火墙限制来源 |
+| `HOST_PORT` | `18080` | 服务器端口 |
+| `TRUST_PROXY` | 空 | 经反向代理访问时，填容器看到的反代 IP 或网段；留空时所有访客共用同一限流额度。不要填写任意来源 |
+| `COMPOSE_PROJECT_NAME` | `ohimg` | 已有部署保持原值 |
+
+然后从源码构建并启动：
 
 ```sh
 docker compose up -d --build
 docker compose exec ohimg node dist/server/cli.js init-admin
 ```
-
-经反向代理访问时，在 `.env` 的 `TRUST_PROXY` 填写容器看到的反代 IP 或网段；留空时所有访客共用同一限流额度。不要填写任意来源。
 
 按提示设置管理员邮箱和密码。已有部署或从备份恢复后不要再次初始化。
 
