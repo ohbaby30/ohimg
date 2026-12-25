@@ -1,10 +1,10 @@
-import Fastify, { type FastifyRequest } from 'fastify';
+import Fastify, { LogController, type FastifyRequest } from 'fastify';
 import cookie from '@fastify/cookie';
 import multipart from '@fastify/multipart';
 import limiter from '@fastify/rate-limit';
 import staticFiles from '@fastify/static';
 import {missingFilePage} from './missing-file.js';
-import {TelegramService} from './telegram.js';
+import {TelegramService,MIME_EXTENSIONS} from './telegram.js';
 import nodemailer from 'nodemailer';
 import { fileTypeFromBuffer } from 'file-type';
 import { mkdirSync, createReadStream, existsSync } from 'node:fs';
@@ -19,9 +19,10 @@ const bad=(message:string,code=400)=>{throw new Problem(code,message);};
 const body=(r:FastifyRequest)=> (r.body??{}) as Record<string,unknown>;
 const inputProblem=(e:unknown):never=>{if(e instanceof InputError)return bad(e.message);throw e;};
 const authLimit={rateLimit:{max:8,timeWindow:60_000}};
+const mediaKeyPattern=new RegExp(`^[a-f0-9]{64}\\.(${[...MIME_EXTENSIONS.values()].join('|')})$`);
 export async function createApp(o:Options) {
  const publicURL=new URL(o.appURL); if(!['https:','http:'].includes(publicURL.protocol)||publicURL.pathname!=='/'||publicURL.search||publicURL.hash||publicURL.username||publicURL.password) throw new Error('APP_URL 必须是没有路径或认证信息的站点地址');
- const app=Fastify({logger:o.logger??false,disableRequestLogging:true,trustProxy:o.trustProxy??false,bodyLimit:64*1024});
+ const app=Fastify({logger:o.logger??false,logController:new LogController({disableRequestLogging:true}),trustProxy:o.trustProxy??false,bodyLimit:64*1024});
  // Must precede the routes: awaiting a plugin later freezes the handler each route uses.
  app.setErrorHandler((error,req,reply)=>{const known=error instanceof Problem||error instanceof InputError,status=(error as {statusCode?:number}).statusCode,code=error instanceof InputError?400:status&&status>=400?status:500;if(code>=500&&!known)app.log.error({code,err:error},'Request failed');const text=known?(error as Error).message:code>=500?'服务器内部错误，请稍后重试':code===429?'操作过于频繁，请稍后重试':code===413?'图片超过大小限制':'请求内容不正确';return reply.code(code).send({error:text,message:text});});
  const db=openStore(o.dbPath), box=cryptoBox(o.secret), root=resolve(o.imageDir), maxBytes=o.maxBytes??20*1024*1024;
@@ -92,23 +93,23 @@ export async function createApp(o:Options) {
  app.post('/api/admin/invites',async(req)=>{user(req,true);return issueInvite(email(body(req).email));});
  app.post('/api/admin/invites/:id/resend',async(req)=>{user(req,true);const r=db.prepare("SELECT email,status FROM invites WHERE id=?").get(Number((req.params as {id:string}).id)) as {email:string;status:string}|undefined;if(!r||r.status==='accepted')return bad('该邀请不能重新发送');return issueInvite(r.email);});
  app.delete('/api/admin/invites/:id',async(req)=>{user(req,true);const result=db.prepare("UPDATE invites SET status='revoked' WHERE id=? AND status<>'accepted'").run(Number((req.params as {id:string}).id));if(!result.changes)return bad('邀请不存在或已接受');return {ok:true};});
- app.get('/api/admin/smtp',async(req)=>{user(req,true);const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;if(!row)return {};const cfg=box.open(row.value) as SMTP;return {...cfg,password:undefined,hasPassword:!!cfg.password};});
- app.put('/api/admin/smtp',async(req)=>{user(req,true);const b=body(req);if(typeof b.host!=='string'||!b.host.trim()||/[\s/:]/.test(b.host)||b.host.length>253||!['tls','starttls'].includes(String(b.mode)))return bad('SMTP 主机或 TLS 模式不正确');const port=Number(b.port);if(!Number.isInteger(port)||port<1||port>65535)return bad('SMTP 端口不正确');const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;const prev=row?box.open(row.value) as SMTP:undefined;const cfg:SMTP={host:b.host.trim(),port,mode:b.mode as SMTP['mode'],from:email(b.from),username:String(b.username??'').slice(0,254),password:typeof b.password==='string'&&b.password?b.password:prev?.password??''};if(cfg.password.length>4096)return bad('SMTP 密码过长');db.prepare("INSERT INTO settings VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(box.seal(cfg));return {ok:true};});
+ app.get('/api/admin/smtp',async(req)=>{user(req,true);const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;if(!row)return {};try{const cfg=box.open(row.value) as SMTP;return {...cfg,password:undefined,hasPassword:!!cfg.password};}catch{return {unreadable:true};}});
+ app.put('/api/admin/smtp',async(req)=>{user(req,true);const b=body(req);if(typeof b.host!=='string'||!b.host.trim()||/[\s/:]/.test(b.host)||b.host.length>253||!['tls','starttls'].includes(String(b.mode)))return bad('SMTP 主机或 TLS 模式不正确');const port=Number(b.port);if(!Number.isInteger(port)||port<1||port>65535)return bad('SMTP 端口不正确');const row=db.prepare("SELECT value FROM settings WHERE key='smtp'").get() as {value:string}|undefined;let prev:SMTP|undefined,unreadable=false;if(row){try{prev=box.open(row.value) as SMTP;}catch{unreadable=true;}}const nextPassword=typeof b.password==='string'?b.password:'';if(unreadable&&!nextPassword)return bad('旧邮件配置无法解密，请重新填写 SMTP 密码后再保存');const cfg:SMTP={host:b.host.trim(),port,mode:b.mode as SMTP['mode'],from:email(b.from),username:String(b.username??'').slice(0,254),password:nextPassword||prev?.password||''};if(cfg.password.length>4096)return bad('SMTP 密码过长');db.prepare("INSERT INTO settings VALUES('smtp',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value").run(box.seal(cfg));return {ok:true};});
  app.post('/api/admin/smtp/test',async(req)=>{const u=user(req,true);try{await mail(u.email,'Ohimg · 邮件配置测试','这是一封由你在管理员后台主动发送的测试邮件。');}catch{return bad('SMTP 测试失败，请检查配置、网络和发信权限',502);}return {message:'SMTP 已接受测试邮件，请检查管理员邮箱'};});
  app.get('/api/admin/telegram',async(req)=>{user(req,true);return telegram.publicConfig();});
- app.put('/api/admin/telegram',async(req)=>{const u=user(req,true);try{telegram.configure(body(req),u.id);}catch(e){return inputProblem(e);}return {ok:true};});
+ app.put('/api/admin/telegram',async(req)=>{const u=user(req,true);try{const result=telegram.configure(body(req),u.id);return result.recoveredWithoutAdminId?{ok:true,message:'Telegram 配置已保存；原管理员 Telegram ID 已丢失，如需接收上传请重新填写管理员 ID'}:{ok:true};}catch(e){return inputProblem(e);}});
  function links(key:string) {const url=`${publicURL.origin}/i/${key}`;return key.endsWith('.mp4')?{url,markdown:`[视频](${url})`,html:`<video src="${url}" controls></video>`,bbcode:`[url]${url}[/url]`}:{url,markdown:`![图片](${url})`,html:`<img src="${url}" alt="图片">`,bbcode:`[img]${url}[/img]`};}
  app.get('/api/images',async(req)=>{const u=user(req),q=req.query as {page?:string;search?:string;all?:string};const all=q.all==='1';if(all&&u.role!=='admin')return bad('需要管理员权限',403);const page=Math.max(1,Math.min(100000,Number(q.page)||1));if(!Number.isInteger(page))return bad('页码不正确');const search=String(q.search??'').slice(0,200);const clause=`deleted_at IS NULL ${all?'':'AND user_id=@uid'} AND name LIKE @search ESCAPE '\\'`;const params={uid:u.id,search:`%${search.replace(/[\\%_]/g,'\\$&')}%`};const count=db.prepare(`SELECT count(*) total FROM images WHERE ${clause}`).get(params) as {total:number};const items=db.prepare(`SELECT images.id,key,name,mime,size,images.created_at,users.email owner FROM images JOIN users ON users.id=images.user_id WHERE ${clause} ORDER BY images.id DESC LIMIT 30 OFFSET @offset`).all({...params,offset:(page-1)*30}) as any[];const used=db.prepare('SELECT coalesce(sum(size),0) bytes FROM images WHERE deleted_at IS NULL AND user_id=?').get(u.id) as {bytes:number};return {total:count.total,page,usedBytes:used.bytes,items:items.map(i=>({...i,links:links(i.key)}))};});
  app.post('/api/images',async(req)=>{const u=user(req);const f=await req.file();if(!f)return bad('请选择图片');let buffer:Buffer;try{buffer=await f.toBuffer();}catch{return bad('图片超过大小限制',413);}if(f.file.truncated)return bad('图片超过大小限制',413);
-  let detected;try{detected=await fileTypeFromBuffer(buffer);}catch{return bad('图片格式无法识别');}if(!detected||!['image/jpeg','image/png','image/gif','image/webp'].includes(detected.mime))return bad('只支持 JPEG、PNG、GIF、WebP 图片');
-  const key=`${token()}.${detected.ext}`,path=join(root,key),name=basename(f.filename.replaceAll('\\','/')).replace(/[\x00-\x1f]/g,'').slice(0,200)||'图片';
+  let detected;try{detected=await fileTypeFromBuffer(buffer);}catch{return bad('图片格式无法识别');}const ext=detected&&detected.mime!=='video/mp4'?MIME_EXTENSIONS.get(detected.mime):undefined;if(!detected||!ext)return bad('只支持 JPEG、PNG、GIF、WebP 图片');
+  const key=`${token()}.${ext}`,path=join(root,key),name=basename(f.filename.replaceAll('\\','/')).replace(/[\x00-\x1f]/g,'').slice(0,200)||'图片';
   try{await writeFile(path,buffer,{flag:'wx',mode:0o640});const id=db.prepare('INSERT INTO images(user_id,key,name,mime,size,created_at) VALUES(?,?,?,?,?,?)').run(u.id,key,name,detected.mime,buffer.length,Date.now()).lastInsertRowid;return {id:Number(id),name,key,size:buffer.length,links:links(key)};}
   catch{try{await unlink(path);}catch{}return bad('图片保存失败，请检查服务器空间及目录权限',507);}
  });
  // Public media has its own allowance so hotlinks do not consume the site-wide limit.
  app.get('/i/:key',{config:{rateLimit:{max:3000,timeWindow:60_000}}},async(req,reply)=>{
   const missing=()=>reply.code(404).header('Cache-Control','no-store').type('text/html; charset=utf-8').send(missingFilePage);
-  const key=(req.params as {key:string}).key;if(!/^[a-f0-9]{64}\.(jpg|png|gif|webp|mp4)$/.test(key))return missing();
+  const key=(req.params as {key:string}).key;if(!mediaKeyPattern.test(key))return missing();
   const row=db.prepare('SELECT mime FROM images WHERE key=? AND deleted_at IS NULL').get(key) as {mime:string}|undefined;if(!row)return missing();
   const path=join(root,key);let size:number;try{size=(await stat(path)).size;}catch{return missing();}
   reply.header('Cache-Control','public, max-age=0, must-revalidate').header('Accept-Ranges','bytes').type(row.mime);

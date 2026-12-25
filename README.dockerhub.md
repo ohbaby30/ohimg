@@ -20,7 +20,7 @@ APP_SECRET=
 COMPOSE_PROJECT_NAME=ohimg
 ```
 
-`https://img.example.com` 是示例，须换成自己的 HTTPS 域名。仅通过 IP 和端口访问时，填 `http://服务器IP:18080`。`APP_URL` 用于外链和请求来源校验，不配置域名、证书或端口监听。
+`https://img.example.com` 是示例，须换成自己的 HTTPS 域名。直接通过 IP 和端口访问时，填 `http://服务器IP:18080`，并将下方端口映射改为对应访问地址。`APP_URL` 用于外链和请求来源校验，不配置域名、证书或端口监听。
 
 经反向代理访问时，另加一行 `TRUST_PROXY=`，填写容器看到的反代 IP 或网段；不设置时所有访客共用同一限流额度。不要填写任意来源。
 
@@ -28,7 +28,7 @@ COMPOSE_PROJECT_NAME=ohimg
 chmod 600 .env
 ```
 
-下方示例将容器的 `8080` 端口映射到服务器的 `18080` 端口。
+下方示例默认将容器的 `8080` 端口仅映射到本机 `127.0.0.1:18080`。反向代理在同一台服务器时使用默认值；反代在另一台服务器或直接通过 IP 访问时，改为内网/VPN IP（如 `10.0.0.2:18080:8080`）或 `0.0.0.0:18080:8080`，并用云防火墙限制来源。
 
 ## 2．选择一种部署方式
 
@@ -45,7 +45,7 @@ services:
     env_file:
       - .env
     ports:
-      - "18080:8080"
+      - "127.0.0.1:18080:8080"
     volumes:
       - ./data/db:/data/db
       - ./data/images:/data/images
@@ -81,7 +81,7 @@ docker run -d --name ohimg --restart unless-stopped --init \
   --security-opt no-new-privileges:true --cap-drop ALL \
   --cap-add CHOWN --cap-add DAC_OVERRIDE --cap-add SETUID --cap-add SETGID --cap-add KILL \
   --env-file .env \
-  -p 18080:8080 \
+  -p 127.0.0.1:18080:8080 \
   -v "$PWD/data/db:/data/db" \
   -v "$PWD/data/images:/data/images" \
   ohbaby/ohimg:stable
