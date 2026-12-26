@@ -24,25 +24,31 @@ async function logout(){try{await send('/logout',{});me.value=null;resetAccountS
 async function changePassword(){busy.value=true;try{if(credentials.password!==credentials.confirm)throw new Error('两次输入的密码不一致');await send('/password',{currentPassword:credentials.currentPassword,password:credentials.password});me.value=null;resetAccountState();toast('密码已修改，请重新登录');await router.replace('/login');}catch(e){toast((e as Error).message,true);}finally{busy.value=false;}}
 const emailChange=reactive({email:'',currentPassword:''});
 async function changeEmail(){if(busy.value)return;busy.value=true;try{const r=await send('/admin/email',emailChange);credentials.email=r.email;me.value=null;resetAccountState();toast('邮箱已修改，请用新邮箱和原密码登录');await router.replace('/login');}catch(e){toast((e as Error).message,true);}finally{busy.value=false;}}
-const photos=ref<Photo[]>([]),total=ref(0),page=ref(1),search=ref(''),pageError=ref(''),users=ref<any[]>([]),invites=ref<any[]>([]),cleanup=ref<any[]>([]),usedBytes=ref(0),usage=ref<{files:number;bytes:number;disk:{free:number;total:number}|null}|null>(null);
+const photos=ref<Photo[]>([]),total=ref(0),page=ref(1),search=ref(''),imagesError=ref(''),otherError=ref(''),pageError=computed(()=>imagesError.value||otherError.value),users=ref<any[]>([]),invites=ref<any[]>([]),cleanup=ref<any[]>([]),usedBytes=ref(0),usage=ref<{files:number;bytes:number;disk:{free:number;total:number}|null}|null>(null);
 const telegramLoaded=ref(false),telegram=reactive({enabled:false,token:'',adminTelegramId:'',hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'});
 const smtpLoaded=ref(false);
 const smtp=reactive({host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false});
 const formatBytes=(n:number)=>!n?'0 KB':n>=1073741824?(n/1073741824).toFixed(1)+' GB':n>=1048576?(n/1048576).toFixed(1)+' MB':Math.max(1,Math.round(n/1024))+' KB';
 const date=(n:number)=>new Date(n).toLocaleString('zh-CN',{year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit'});
-let loadVersion=0;
-function resetAccountState(){sessionGen++;authGen++;loadVersion++;for(const xhr of activeUploads)xhr.abort();activeUploads.clear();for(const item of queue.value)URL.revokeObjectURL(item.preview);queue.value=[];running.value=false;dragging.value=false;selected.value=[];deletion.value=null;revoke.value=null;toggleUser.value=null;photos.value=[];total.value=0;page.value=1;search.value='';pageError.value='';usedBytes.value=0;users.value=[];invites.value=[];cleanup.value=[];usage.value=null;inviteTo.value='';credentials.password='';credentials.confirm='';credentials.currentPassword='';emailChange.email='';emailChange.currentPassword='';telegramLoaded.value=false;Object.assign(telegram,{enabled:false,token:'',adminTelegramId:'',hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'});smtpLoaded.value=false;Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false});loading.value=false;lastUserId=null;}
-async function load(){const version=++loadVersion;if(!me.value)return;loading.value=true;pageError.value='';selected.value=[];try{const p=path.value;
-if(p==='/images'||p==='/admin/images'){const r=await api(`/images?page=${page.value}&search=${encodeURIComponent(search.value)}${p==='/admin/images'?'&all=1':''}`);if(version!==loadVersion)return;photos.value=r.items;total.value=r.total;usedBytes.value=r.usedBytes;if(p==='/admin/images'){const c=await api('/admin/cleanup');if(version!==loadVersion)return;cleanup.value=c;}}
-if(p==='/admin/images'||p==='/admin/users'){const r=await api('/admin/usage');if(version!==loadVersion)return;usage.value=r;}
-if(p==='/admin/telegram'){telegramLoaded.value=false;const r=await api('/admin/telegram');if(version===loadVersion){Object.assign(telegram,{enabled:false,hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'},r,{token:'',adminTelegramId:''});telegramLoaded.value=true;}}
-if(p==='/admin/users'){const r=await api('/admin/users');if(version===loadVersion)users.value=r;}
-if(p==='/admin/invites'){const r=await api('/admin/invites');if(version===loadVersion)invites.value=r;}
-if(p==='/admin/mail'){smtpLoaded.value=false;const r=await api('/admin/smtp');if(version===loadVersion){Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false},r);smtp.password='';smtpLoaded.value=true;}}
-}catch(e){if(version===loadVersion)pageError.value=(e as Error).message;}finally{if(version===loadVersion)loading.value=false;}}
+let pageVersion=0,imagesVersion=0;
+function resetAccountState(){sessionGen++;authGen++;pageVersion++;imagesVersion++;for(const xhr of activeUploads)xhr.abort();activeUploads.clear();for(const item of queue.value)URL.revokeObjectURL(item.preview);queue.value=[];running.value=false;dragging.value=false;selected.value=[];deletion.value=null;revoke.value=null;toggleUser.value=null;photos.value=[];total.value=0;page.value=1;search.value='';imagesError.value='';otherError.value='';usedBytes.value=0;users.value=[];invites.value=[];cleanup.value=[];usage.value=null;inviteTo.value='';credentials.password='';credentials.confirm='';credentials.currentPassword='';emailChange.email='';emailChange.currentPassword='';telegramLoaded.value=false;Object.assign(telegram,{enabled:false,token:'',adminTelegramId:'',hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'});smtpLoaded.value=false;Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false});loading.value=false;lastUserId=null;}
+async function loadImages(){const version=++imagesVersion;loading.value=true;imagesError.value='';selected.value=[];
+try{const r=await api(`/images?page=${page.value}&search=${encodeURIComponent(search.value)}${path.value==='/admin/images'?'&all=1':''}`);if(version!==imagesVersion)return;photos.value=r.items;total.value=r.total;usedBytes.value=r.usedBytes;}
+catch(e){if(version===imagesVersion)imagesError.value=(e as Error).message;}finally{if(version===imagesVersion)loading.value=false;}}
+async function load(){const version=++pageVersion;if(!me.value)return;otherError.value='';const p=path.value;
+function report(e:unknown){if(version===pageVersion&&!otherError.value)otherError.value=(e as Error).message;}
+async function auxiliary(url:string,target:{value:unknown}){try{const r=await api(url);if(version===pageVersion)target.value=r;}catch(e){report(e);}}
+if(p==='/images')return loadImages();
+if(p==='/admin/images'){await Promise.all([loadImages(),auxiliary('/admin/cleanup',cleanup),auxiliary('/admin/usage',usage)]);return;}
+loading.value=true;imagesError.value='';selected.value=[];try{
+if(p==='/admin/users')await Promise.all([auxiliary('/admin/usage',usage),auxiliary('/admin/users',users)]);
+if(p==='/admin/telegram'){telegramLoaded.value=false;const r=await api('/admin/telegram');if(version===pageVersion){Object.assign(telegram,{enabled:false,hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'},r,{token:'',adminTelegramId:''});telegramLoaded.value=true;}}
+if(p==='/admin/invites'){const r=await api('/admin/invites');if(version===pageVersion)invites.value=r;}
+if(p==='/admin/mail'){smtpLoaded.value=false;const r=await api('/admin/smtp');if(version===pageVersion){Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false},r);smtp.password='';smtpLoaded.value=true;}}
+}catch(e){report(e);}finally{if(version===pageVersion)loading.value=false;}}
 async function refresh(){await load();}
-async function find(){page.value=1;await load();}
-async function nextPage(delta:number){page.value+=delta;await load();}
+async function find(){page.value=1;await loadImages();}
+async function nextPage(delta:number){page.value+=delta;await loadImages();}
 async function copy(text:string){let copied=false;if(navigator.clipboard&&window.isSecureContext){try{await navigator.clipboard.writeText(text);copied=true;}catch{}}if(!copied){const previous=document.activeElement as HTMLElement|null;const input=document.createElement('textarea');input.value=text;input.style.position='fixed';input.style.opacity='0';document.body.append(input);input.focus();input.select();try{copied=document.execCommand('copy');}catch{}input.remove();previous?.focus();}toast(copied?'链接已复制':'复制失败，请在链接框中手动复制',!copied);}
 
 const deletion=ref<{ids:number[];name:string}|null>(null),selected=ref<number[]>([]);
@@ -72,7 +78,7 @@ function clearDone(){queue.value=queue.value.filter(item=>{if(item.status==='don
 function paste(e:ClipboardEvent){const el=e.target as HTMLElement;if(path.value!='/upload'||!me.value||(el instanceof Element&&el.closest('input,textarea,[contenteditable]')))return;const files=Array.from(e.clipboardData?.items??[]).filter(i=>i.kind==='file').map(i=>i.getAsFile()).filter((f):f is File=>!!f);if(files.length){e.preventDefault();pick(files);}}
 const inviteStatus:Record<string,string>={sent:'已发出',pending:'发送中',accepted:'已接受',expired:'已过期',revoked:'已撤销',failed:'发送失败'};
 async function inspectInvite(){invitedEmail.value='';inviteError.value='';if(path.value==='/accept'){try{const r=await send('/invite/info',{token:new URLSearchParams(route.hash.slice(1)).get('token')});invitedEmail.value=r.email;}catch(e){inviteError.value=(e as Error).message;}}}
-watch(()=>route.fullPath,async()=>{page.value=1;search.value='';credentials.password='';credentials.confirm='';await inspectInvite();await load();});
+watch(()=>route.fullPath,async()=>{const version=++pageVersion;imagesVersion++;photos.value=[];total.value=0;cleanup.value=[];page.value=1;search.value='';credentials.password='';credentials.confirm='';await inspectInvite();if(version===pageVersion)await load();});
 let returnFocus:HTMLElement|null=null;
 const modalOpen=computed(()=>!!(deletion.value||revoke.value||toggleUser.value));
 watch(modalOpen,async(open)=>{if(open){returnFocus=document.activeElement as HTMLElement;await nextTick();document.querySelector<HTMLButtonElement>('.modal button')?.focus();}else if(returnFocus?.isConnected)returnFocus.focus();});
