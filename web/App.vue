@@ -1,7 +1,17 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import UsageStats from './UsageStats.vue';
 type User={id:number;email:string;role:'admin'|'member';version?:string};
+type AdminUser={id:number;email:string;role:User['role'];active:number;created_at:number;files:number;bytes:number};
+type Invite={
+ id:number;
+ email:string;
+ status:'sent'|'pending'|'accepted'|'expired'|'revoked'|'failed';
+ expires_at:number;
+ created_at:number
+};
+type CleanupItem={id:number;name:string;deleted_at:number};
 type Links={url:string;markdown:string;html:string;bbcode:string};
 type Photo={id:number;name:string;size:number;key:string;mime:string;owner:string;created_at:number;links:Links};
 type Upload={
@@ -165,15 +175,38 @@ const photos=ref<Photo[]>([]),
  imagesError=ref(''),
  otherError=ref(''),
  pageError=computed(()=>imagesError.value||otherError.value),
- users=ref<any[]>([]),
- invites=ref<any[]>([]),
- cleanup=ref<any[]>([]),
+ users=ref<AdminUser[]>([]),
+ invites=ref<Invite[]>([]),
+ cleanup=ref<CleanupItem[]>([]),
  usedBytes=ref(0),
  usage=ref<{files:number;bytes:number;disk:{free:number;total:number}|null}|null>(null);
+function defaultTelegram(){
+ return {
+  enabled:false,
+  token:'',
+  adminTelegramId:'',
+  hasAdminTelegramId:false,
+  hasToken:false,
+  unreadable:false,
+  status:'未启用'
+ };
+}
+function defaultSmtp(){
+ return {
+  host:'',
+  port:587,
+  mode:'starttls',
+  username:'',
+  password:'',
+  from:'',
+  hasPassword:false,
+  unreadable:false
+ };
+}
 const telegramLoaded=ref(false),
- telegram=reactive({enabled:false,token:'',adminTelegramId:'',hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'});
+ telegram=reactive(defaultTelegram());
 const smtpLoaded=ref(false);
-const smtp=reactive({host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false});
+const smtp=reactive(defaultSmtp());
 const formatBytes=(n:number)=>!n?
  '0 KB':
  n>=1073741824?
@@ -214,9 +247,9 @@ function resetAccountState(){
  emailChange.email='';
  emailChange.currentPassword='';
  telegramLoaded.value=false;
- Object.assign(telegram,{enabled:false,token:'',adminTelegramId:'',hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'});
+ Object.assign(telegram,defaultTelegram());
  smtpLoaded.value=false;
- Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false});
+ Object.assign(smtp,defaultSmtp());
  loading.value=false;
  lastUserId=null;
 }
@@ -268,7 +301,8 @@ async function load(){
    telegramLoaded.value=false;
    const r=await api('/admin/telegram');
    if(version===pageVersion){
-    Object.assign(telegram,{enabled:false,hasAdminTelegramId:false,hasToken:false,unreadable:false,status:'未启用'},r,{token:'',adminTelegramId:''});
+    const {token,adminTelegramId,...defaults}=defaultTelegram();
+    Object.assign(telegram,defaults,r,{token,adminTelegramId});
     telegramLoaded.value=true;
    }
   }
@@ -280,7 +314,7 @@ async function load(){
    smtpLoaded.value=false;
    const r=await api('/admin/smtp');
    if(version===pageVersion){
-    Object.assign(smtp,{host:'',port:587,mode:'starttls',username:'',password:'',from:'',hasPassword:false,unreadable:false},r);
+    Object.assign(smtp,defaultSmtp(),r);
     smtp.password='';
     smtpLoaded.value=true;
    }
@@ -380,7 +414,7 @@ async function invite(){
   await load();
  }
 }
-const revoke=ref<any>(null),toggleUser=ref<any>(null);
+const revoke=ref<Invite|null>(null),toggleUser=ref<AdminUser|null>(null);
 async function resend(id:number){
  busy.value=true;
  try{
@@ -396,7 +430,7 @@ async function resend(id:number){
 async function revokeInvite(){
  busy.value=true;
  try{
-  await api('/admin/invites/'+revoke.value.id,{method:'DELETE'});
+  await api('/admin/invites/'+revoke.value!.id,{method:'DELETE'});
   revoke.value=null;
   toast('邀请已撤销');
   await load();
@@ -409,7 +443,7 @@ async function revokeInvite(){
 async function toggle(){
  busy.value=true;
  try{
-  await send('/admin/users/'+toggleUser.value.id,{active:!toggleUser.value.active},'PATCH');
+  await send('/admin/users/'+toggleUser.value!.id,{active:!toggleUser.value!.active},'PATCH');
   toggleUser.value=null;
   await load();
   toast('账号状态已更新');
@@ -875,23 +909,7 @@ onUnmounted(()=>{
     </template>
     <template v-if="path==='/images'||path==='/admin/images'">
      <template v-if="path==='/admin/images'">
-      <div v-if="usage" class="stat-strip">
-       <div>
-        <span>全站图片</span>
-        <strong>{{ usage.files }} <small>张</small>
-        </strong>
-       </div>
-       <div>
-        <span>图片占用空间</span>
-        <strong>{{ formatBytes(usage.bytes) }}</strong>
-       </div>
-       <div>
-        <span>服务器磁盘剩余</span>
-        <strong v-if="usage.disk">{{ formatBytes(usage.disk.free) }} <small>/ {{ formatBytes(usage.disk.total) }}</small>
-        </strong>
-        <strong v-else>无法读取</strong>
-       </div>
-      </div>
+      <UsageStats v-if="usage" :usage="usage" :format-bytes="formatBytes" />
      </template>
      <div class="library-toolbar">
       <span>
@@ -1001,23 +1019,7 @@ onUnmounted(()=>{
      </form>
     </section>
     <template v-if="path==='/admin/users'&&admin">
-     <div v-if="usage" class="stat-strip">
-      <div>
-       <span>全站图片</span>
-       <strong>{{ usage.files }} <small>张</small>
-       </strong>
-      </div>
-      <div>
-       <span>图片占用空间</span>
-       <strong>{{ formatBytes(usage.bytes) }}</strong>
-      </div>
-      <div>
-       <span>服务器磁盘剩余</span>
-       <strong v-if="usage.disk">{{ formatBytes(usage.disk.free) }} <small>/ {{ formatBytes(usage.disk.total) }}</small>
-       </strong>
-       <strong v-else>无法读取</strong>
-      </div>
-     </div>
+     <UsageStats v-if="usage" :usage="usage" :format-bytes="formatBytes" />
      <div class="panel table-panel">
       <div class="section-heading">
        <h2>已加入的用户</h2>
