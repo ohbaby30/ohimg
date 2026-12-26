@@ -99,7 +99,24 @@ export async function createApp(o:Options) {
  app.get('/api/admin/telegram',async(req)=>{user(req,true);return telegram.publicConfig();});
  app.put('/api/admin/telegram',async(req)=>{const u=user(req,true);try{const result=telegram.configure(body(req),u.id);return result.recoveredWithoutAdminId?{ok:true,message:'Telegram 配置已保存；原管理员 Telegram ID 已丢失，如需接收上传请重新填写管理员 ID'}:{ok:true};}catch(e){return inputProblem(e);}});
  function links(key:string) {const url=`${publicURL.origin}/i/${key}`;return key.endsWith('.mp4')?{url,markdown:`[视频](${url})`,html:`<video src="${url}" controls></video>`,bbcode:`[url]${url}[/url]`}:{url,markdown:`![图片](${url})`,html:`<img src="${url}" alt="图片">`,bbcode:`[img]${url}[/img]`};}
- app.get('/api/images',async(req)=>{const u=user(req),q=req.query as {page?:string;search?:string;all?:string};const all=q.all==='1';if(all&&u.role!=='admin')return bad('需要管理员权限',403);const page=Math.max(1,Math.min(100000,Number(q.page)||1));if(!Number.isInteger(page))return bad('页码不正确');const search=String(q.search??'').slice(0,200);const clause=`deleted_at IS NULL ${all?'':'AND user_id=@uid'} AND name LIKE @search ESCAPE '\\'`;const params={uid:u.id,search:`%${search.replace(/[\\%_]/g,'\\$&')}%`};const count=db.prepare(`SELECT count(*) total FROM images WHERE ${clause}`).get(params) as {total:number};const items=db.prepare(`SELECT images.id,key,name,mime,size,images.created_at,users.email owner FROM images JOIN users ON users.id=images.user_id WHERE ${clause} ORDER BY images.id DESC LIMIT 30 OFFSET @offset`).all({...params,offset:(page-1)*30}) as any[];const used=db.prepare('SELECT coalesce(sum(size),0) bytes FROM images WHERE deleted_at IS NULL AND user_id=?').get(u.id) as {bytes:number};return {total:count.total,page,usedBytes:used.bytes,items:items.map(i=>({...i,links:links(i.key)}))};});
+ app.get('/api/images',async(req)=>{const u=user(req),q=req.query as {page?:string;search?:string;all?:string};const all=q.all==='1';if(all&&u.role!=='admin')return bad('需要管理员权限',403);const page=Math.max(1,Math.min(100000,Number(q.page)||1));if(!Number.isInteger(page))return bad('页码不正确');const search=String(q.search??'').slice(0,200);
+  const mine='deleted_at IS NULL AND user_id=@uid',like=`name LIKE @search ESCAPE '\\'`;
+  const clause=(all?'deleted_at IS NULL':mine)+(search.length?' AND '+like:'');
+  const params={uid:u.id,search:`%${search.replace(/[\\%_]/g,'\\$&')}%`};
+  const sum='coalesce(sum(size),0) usedBytes';
+  let total:number,usedBytes:number;
+  if(all){
+   total=(db.prepare(`SELECT count(*) total FROM images WHERE ${clause}`).get(params) as {total:number}).total;
+   usedBytes=(db.prepare(`SELECT ${sum} FROM images WHERE ${mine}`).get(params) as {usedBytes:number}).usedBytes;
+  }else{
+   const count=search.length?`count(CASE WHEN ${like} THEN 1 END)`:'count(*)';
+   ({total,usedBytes}=db.prepare(`SELECT ${count} total,${sum} FROM images WHERE ${mine}`).get(params) as {total:number;usedBytes:number});
+  }
+  const offset=(page-1)*30;
+  if(offset>=total)return {total,page,usedBytes,items:[]};
+  const items=db.prepare(`SELECT images.id,key,name,mime,size,images.created_at,users.email owner FROM images JOIN users ON users.id=images.user_id WHERE ${clause} ORDER BY images.id DESC LIMIT 30 OFFSET @offset`).all({...params,offset}) as any[];
+  return {total,page,usedBytes,items:items.map(i=>({...i,links:links(i.key)}))};
+ });
  app.post('/api/images',async(req)=>{const u=user(req);const f=await req.file();if(!f)return bad('请选择图片');let buffer:Buffer;try{buffer=await f.toBuffer();}catch{return bad('图片超过大小限制',413);}if(f.file.truncated)return bad('图片超过大小限制',413);
   let detected;try{detected=await fileTypeFromBuffer(buffer);}catch{return bad('图片格式无法识别');}const ext=detected&&detected.mime!=='video/mp4'?MIME_EXTENSIONS.get(detected.mime):undefined;if(!detected||!ext)return bad('只支持 JPEG、PNG、GIF、WebP 图片');
   const key=`${token()}.${ext}`,path=join(root,key),name=basename(f.filename.replaceAll('\\','/')).replace(/[\x00-\x1f]/g,'').slice(0,200)||'图片';
@@ -113,7 +130,11 @@ export async function createApp(o:Options) {
   const row=db.prepare('SELECT mime FROM images WHERE key=? AND deleted_at IS NULL').get(key) as {mime:string}|undefined;if(!row)return missing();
   const path=join(root,key);let size:number;try{size=(await stat(path)).size;}catch{return missing();}
   reply.header('Cache-Control','public, max-age=0, must-revalidate').header('Accept-Ranges','bytes').type(row.mime);
-  const range=req.headers.range;
+  const range=req.headers.range,etag=`"${key}"`;
+  reply.header('ETag',etag);
+  if(req.method==='GET'&&range===undefined&&req.headers['if-none-match']?.split(',').some(value=>{
+   const tag=value.trim();return tag==='*'||tag.replace(/^W\//,'')===etag;
+  }))return reply.code(304).send();
   if(range){const m=/^bytes=(\d*)-(\d*)$/.exec(range);let start=0,end=size-1;
    if(!m||(!m[1]&&!m[2]))return reply.code(416).header('Content-Range',`bytes */${size}`).send();
    if(!m[1])start=Math.max(0,size-Number(m[2]));else{start=Number(m[1]);if(m[2])end=Math.min(Number(m[2]),size-1);}
